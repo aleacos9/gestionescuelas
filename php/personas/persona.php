@@ -1180,6 +1180,58 @@ class persona
     }
 
     /**
+     * Obtiene el nivel (grado.id_nivel) del grado que el alumno va a cursar el
+     * año que viene, es decir, el de su grado siguiente.
+     *
+     * @return int|null El id del nivel, o null si no tiene cursada en el año
+     *                  activo o si termina el ciclo.
+     */
+    public function get_nivel_siguiente_cursada()
+    {
+        if (empty($this->datos_actuales_cursada)) {
+            return null;
+        }
+        return $this->datos_actuales_cursada[0]['id_nivel_siguiente'];
+    }
+
+    /**
+     * Obtiene el nivel con el que se cobra la inscripción de un año: el del
+     * grado que el alumno cursa ese año o, si todavía no tiene esa cursada, el
+     * del grado siguiente al que cursó el año anterior.
+     *
+     * @param string $cuota Cuota del cargo de inscripción. El año son sus
+     *                      últimos cuatro dígitos: hoy se guarda solo el año,
+     *                      pero hay cargos de 2025 grabados como MMAAAA.
+     * @return int|null El id del nivel, o null si no se puede saber.
+     */
+    public function get_nivel_inscripcion_anio($cuota)
+    {
+        $anio = (int) substr(trim($cuota), -4);
+        $id_alumno = (int) $this->get_id_alumno();
+        $sql = "SELECT COALESCE(
+                           (SELECT g.id_nivel
+                            FROM alumno_datos_cursada c
+                                INNER JOIN anio an ON an.id_anio = c.anio_cursada
+                                INNER JOIN grado g ON g.id_grado = c.id_grado
+                            WHERE c.id_alumno = {$id_alumno}
+                                AND an.anio = {$anio}
+                            ORDER BY g.jerarquia DESC
+                            LIMIT 1),
+                           (SELECT gs.id_nivel
+                            FROM alumno_datos_cursada c
+                                INNER JOIN anio an ON an.id_anio = c.anio_cursada
+                                INNER JOIN grado g ON g.id_grado = c.id_grado
+                                INNER JOIN grado gs ON gs.id_grado = g.id_grado_siguiente
+                            WHERE c.id_alumno = {$id_alumno}
+                                AND an.anio = {$anio} - 1
+                            ORDER BY g.jerarquia DESC
+                            LIMIT 1)) AS id_nivel
+               ";
+        $fila = toba::db()->consultar_fila($sql);
+        return isset($fila['id_nivel']) ? $fila['id_nivel'] : null;
+    }
+
+    /**
      * Obtiene el año actual de cursada del alumno.
      * Este dato se obtiene a partir del año activo, es decir,
      * aquel año que está marcado como 'A' en la base de datos.
@@ -1872,20 +1924,25 @@ class persona
                       ,adc.pago_inscripcion
                       ,g.nombre AS grado
                       ,g.id_grado_siguiente
+                      ,gs.id_nivel AS id_nivel_siguiente
                       ,COALESCE(gs.nombre, 'Fin de ciclo') AS nombre_grado_siguiente
-                FROM (SELECT max(id_grado) AS id_grado, id_alumno
-                      FROM alumno_datos_cursada
-                      GROUP BY id_alumno) AS max
-                    INNER JOIN alumno_datos_cursada AS adc ON adc.id_alumno = max.id_alumno
-                    INNER JOIN grado g ON adc.id_grado = g.id_grado AND max.id_grado = g.id_grado   
-                    LEFT JOIN grado gs ON g.id_grado_siguiente = gs.id_grado    
+                FROM alumno_datos_cursada AS adc
+                    INNER JOIN grado g ON adc.id_grado = g.id_grado
+                    LEFT JOIN grado gs ON g.id_grado_siguiente = gs.id_grado
                     INNER JOIN nivel n ON g.id_nivel = n.id_nivel
                     INNER JOIN alumno a ON a.id_alumno = adc.id_alumno
                     INNER JOIN persona p ON p.id_persona = a.id_persona
-                    INNER JOIN anio ON adc.anio_cursada = anio.id_anio                                       
+                    INNER JOIN anio ON adc.anio_cursada = anio.id_anio
                 WHERE p.id_persona = {$this->persona}
                     AND anio.estado = 'A'
+                ORDER BY g.jerarquia DESC
+                LIMIT 1
                ";
+        // La cursada actual es la del año activo, buscada por año. Antes se
+        // tomaba la de max(id_grado) y se exigía que fuera del año activo, lo
+        // que suponía que los ids de grado crecen con los años. Dejó de ser
+        // cierto con Sala de 3 (id 9): el que pasa a Sala de 4 (id 1) quedaba
+        // sin cursada, y también el que ya tenía cargada la del año que viene.
 
         toba::logger()->debug(__METHOD__." : ".$sql);
         $this->datos_actuales_cursada = consultar_fuente($sql);

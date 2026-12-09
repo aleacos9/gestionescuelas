@@ -139,14 +139,14 @@ class dao_personas
 
             if (isset($filtro['solo_nivel_inicial'])) {
                 if ($filtro['solo_nivel_inicial'] == 'S') {
-                    $sala4 = constantes::get_valor_constante('SALA4');
-                    $sala5 = constantes::get_valor_constante('SALA5');
+                    //Por el nivel del grado y no por ids fijos: Sala de 3 también es inicial.
+                    $nivel_inicial = constantes::get_valor_constante('NIVEL_INICIAL');
 
                     $from .= " INNER JOIN (SELECT distinct (dc.id_alumno) as id_alumno
                                            FROM alumno_datos_cursada dc
                                              INNER JOIN grado g on g.id_grado = dc.id_grado
                                              INNER JOIN anio a on a.id_anio = dc.anio_cursada
-                                           WHERE dc.id_grado IN ($sala4,$sala5)
+                                           WHERE g.id_nivel = $nivel_inicial
                                              AND id_anio IN (SELECT id_anio
                                                              FROM anio
                                                              WHERE estado = 'A')) AS subconsulta_solo_nivel_inicial ON subconsulta_solo_nivel_inicial.id_alumno = a.id_alumno

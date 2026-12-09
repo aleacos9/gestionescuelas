@@ -78,6 +78,9 @@ class cn_generar_cargos_alumnos extends gestionescuelas_cn
         $this->datos_formulario['actualiza_pago_inscripcion_en_cuotas'] = false;
         $cargo_a_generar = $this->datos_formulario['cargo_a_generar'];
         $siguiente_grado = $persona->get_grado_siguiente_cursada();
+        // Nivel del grado que el alumno va a cursar el año al que se inscribe:
+        // de acá sale el importe de la inscripción (ver nivel_inscripcion).
+        $nivel_inscripcion = $persona->get_nivel_siguiente_cursada();
 
         //Procesamiento según tipo de cargo
         if ($cargo_a_generar == constantes::get_valor_constante('INSCRIPCION_ANUAL')) {
@@ -123,21 +126,20 @@ class cn_generar_cargos_alumnos extends gestionescuelas_cn
                         $datos_cursada = toba::db()->consultar_fila($sql_cursada);
 
                         if (!empty($datos_cursada)) {
-                            // 4) Con el id_grado, obtengo el grado siguiente desde la tabla grado
-                            $sql_grado_siguiente = "SELECT id_grado_siguiente
-                                                    FROM grado
-                                                    WHERE id_grado = {$datos_cursada['id_grado']}
-                                                   ";
+                            // 4) El alumno va a cursar ESE grado, no el siguiente de ese
+                            // grado. Antes se tomaba el siguiente y el alumno nuevo se
+                            // corría un grado: pagaba el nivel equivocado, y el que
+                            // entraba a 6to quedaba como 'Fin de ciclo'.
+                            $sql_grado = "SELECT id_nivel
+                                          FROM grado
+                                          WHERE id_grado = {$datos_cursada['id_grado']}
+                                         ";
 
-                            $grado_siguiente = toba::db()->consultar_fila($sql_grado_siguiente);
+                            $grado = toba::db()->consultar_fila($sql_grado);
 
-                            if (!empty($grado_siguiente) && !empty($grado_siguiente['id_grado_siguiente'])) {
-                                $siguiente_grado = $grado_siguiente['id_grado_siguiente'];
-                                toba::logger()->info("Grado siguiente determinado dinámicamente: {$siguiente_grado} (desde id_grado={$datos_cursada['id_grado']})");
-                            } else {
-                                toba::logger()->info("El grado {$datos_cursada['id_grado']} no tiene grado siguiente definido en la tabla grado.");
-                                $this->resumen['mensajes'][] = "El grado {$datos_cursada['id_grado']} del alumno {$persona->get_nombre_completo_alumno()} no tiene grado siguiente definido.";
-                            }
+                            $siguiente_grado = $datos_cursada['id_grado'];
+                            $nivel_inscripcion = !empty($grado) ? $grado['id_nivel'] : null;
+                            toba::logger()->info("Grado a cursar determinado dinámicamente: {$siguiente_grado} (nivel {$nivel_inscripcion})");
                         } else {
                             toba::logger()->info("El alumno {$id_alumno} no tiene registro en alumno_datos_cursada para el año {$anio_siguiente['anio']}.");
                             $this->resumen['mensajes'][] = "El alumno {$persona->get_nombre_completo_alumno()} no tiene cursada cargada para el año {$anio_siguiente['anio']}.";
@@ -153,24 +155,35 @@ class cn_generar_cargos_alumnos extends gestionescuelas_cn
             }
 
             //Generación de cargos INSCRIPCION_ANUAL
+            //El importe sale del nivel del grado que el alumno va a cursar, no
+            //del id del grado: así un grado nuevo no obliga a tocar este código.
             $cobra_en_cuotas = dao_consultas::catalogo_de_parametros(
-                $siguiente_grado == 2 ? "cobra_inscripcion_en_cuotas_inicial" : "cobra_inscripcion_en_cuotas_primario"
+                nivel_inscripcion::parametro_cobra_en_cuotas($nivel_inscripcion)
             );
 
             if ($cobra_en_cuotas == 'SI') {
                 $this->actualizar_pago_en_cuotas($persona);
             }
 
-            $this->datos_formulario['importe_cuota'] = dao_consultas::catalogo_de_parametros(
-                    $siguiente_grado == 2 ? "importe_inscripcion_inicial" : "importe_inscripcion_primario"
-                ) ?? 0;
-
             $cant_cuotas = dao_consultas::catalogo_de_parametros("cant_cuotas_cobro_inscripcion");
-            if ($cant_cuotas == 1) {
-                $this->generar_cargo_persona($persona);
-            } else {
-                $this->procesar_inscripcion_multiple_cuotas($persona);
+            $parametro_importe = ($cant_cuotas == 1)
+                ? nivel_inscripcion::parametro_importe($nivel_inscripcion)
+                : nivel_inscripcion::parametro_importe_cuota($nivel_inscripcion, $this->datos_formulario['numero_cuota_inscripcion']);
+
+            $this->datos_formulario['importe_cuota'] = dao_consultas::catalogo_de_parametros($parametro_importe) ?? 0;
+
+            //Un importe sin cargar no se cobra en $0: se informa y se sigue con el resto.
+            if (empty($this->datos_formulario['importe_cuota']) || $this->datos_formulario['importe_cuota'] <= 0) {
+                toba::logger()->info("No se generará la inscripción del alumno {$persona->get_id_alumno()}: el parámetro {$parametro_importe} no está cargado.");
+                if ($this->datos_formulario['forma_generacion'] == 'I') {
+                    throw new toba_error("No se puede generar la inscripción: falta cargar el parámetro '{$parametro_importe}'.");
+                }
+                $this->resumen['mensajes'][] = "No se generó la inscripción de {$persona->get_nombre_completo_alumno()}: falta cargar el parámetro '{$parametro_importe}'.";
+                $this->resumen['cargos_no_generados']++;
+                return;
             }
+
+            $this->generar_cargo_persona($persona);
             return;
         }
 
@@ -226,64 +239,6 @@ class cn_generar_cargos_alumnos extends gestionescuelas_cn
             if ($cantidad_alumnos_tutoria > 1) {
                 $this->datos_formulario['actualiza_pago_inscripcion_en_cuotas'] = true;
             }
-        }
-    }
-
-    /**
-     * Procesa la inscripción de un alumno en múltiples cuotas, verificando si
-     * corresponde generar la inscripción según su grado y año actual de cursada.
-     *
-     * Este método realiza las siguientes acciones:
-     * - Obtiene el año actual activo.
-     * - Verifica si el alumno está cursando el último grado (grado 8)
-     *   y si está en el año actual de cursada. Si es así, se registra
-     *   un error en el log y se lanza una excepción si la forma de generación
-     *   es 'I', indicando que no se debe generar la inscripción.
-     * - Si el alumno no está en el último grado, se obtiene el
-     *   importe correspondiente a la cuota según su grado actual
-     *   y se genera el cargo para la persona.
-     *
-     * @param persona $persona Objeto que representa al alumno cuya inscripción
-     *                          se está procesando.
-     */
-    private function procesar_inscripcion_multiple_cuotas($persona)
-    {
-        $parametro = $this->obtener_parametro_cuota($persona->get_grado_actual_cursada());
-        $this->datos_formulario['importe_cuota'] = dao_consultas::catalogo_de_parametros($parametro) ?? 0;
-        $this->generar_cargo_persona($persona);
-    }
-
-    /**
-     * Obtiene el parámetro correspondiente al importe de la cuota de inscripción
-     * según el grado actual del alumno y el número de cuota indicado en los datos
-     * del formulario.
-     *
-     * Este método determina si el grado actual del alumno pertenece a los niveles
-     * iniciales (SALA4 o SALA5) o a niveles primarios. Luego, dependiendo del
-     * número de cuota de inscripción, devuelve la constante correspondiente que
-     * representa el importe de la cuota.
-     *
-     * @param int|string $grado_actual Grado actual del alumno, que puede ser
-     *                                  un valor entero o una cadena que
-     *                                  representa el grado.
-     * @return string Nombre del parámetro que corresponde al importe de la
-     *                cuota de inscripción.
-     */
-    private function obtener_parametro_cuota($grado_actual)
-    {
-        $nivel = [
-            constantes::get_valor_constante('SALA4'),
-            constantes::get_valor_constante('SALA5')
-        ];
-
-        if (in_array($grado_actual, $nivel)) {
-            return $this->datos_formulario['numero_cuota_inscripcion'] == 1
-                ? "importe_cuota_uno_nivel_inicial"
-                : "importe_cuota_dos_nivel_inicial";
-        } else {
-            return $this->datos_formulario['numero_cuota_inscripcion'] == 1
-                ? "importe_cuota_uno_nivel_primario"
-                : "importe_cuota_dos_nivel_primario";
         }
     }
 
