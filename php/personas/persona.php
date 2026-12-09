@@ -243,7 +243,14 @@ class persona
         if (array_key_exists($cargo, $tipos_cargos)) {
             if ($cargo == constantes::get_valor_constante('INSCRIPCION_ANUAL')) {
                 $total_cuotas_inscripcion = dao_consultas::catalogo_de_parametros("cant_cuotas_cobro_inscripcion");
-                $descripcion = 'Inscripción anual del Año ' . $datos_generacion_cargos['anio'] . ' Cuota ' . $datos_generacion_cargos['numero_cuota_inscripcion'] . '/' . $total_cuotas_inscripcion;
+                // Con un solo pago el formulario no pide número de cuota: sin esto
+                // la descripción quedaba 'Cuota /1'. Solo cambia el texto; el
+                // numero_cuota grabado sigue vacío, que es como la deuda reconoce
+                // la inscripción en un pago.
+                $numero_cuota_descripcion = !empty($datos_generacion_cargos['numero_cuota_inscripcion'])
+                    ? $datos_generacion_cargos['numero_cuota_inscripcion']
+                    : 1;
+                $descripcion = 'Inscripción anual del Año ' . $datos_generacion_cargos['anio'] . ' Cuota ' . $numero_cuota_descripcion . '/' . $total_cuotas_inscripcion;
                 $this->set_numero_cuota_inscripcion($datos_generacion_cargos['numero_cuota_inscripcion']);
                 $this->set_cuota_completa($datos_generacion_cargos['anio']);
             } elseif ($cargo == constantes::get_valor_constante('CUOTA_MENSUAL')) {
